@@ -141,7 +141,7 @@ jobs:
       - name: Build libEGL_angle.so and libGLESv2_angle.so
         run: |
           cd "$RUNNER_TEMP/angle"
-          autoninja -C out/arm64-release -j "$(nproc)" libEGL_angle libGLESv2_angle
+          autoninja -C out/arm64-release -j "$(nproc)" libEGL_angle.so libGLESv2_angle.so
 
       - name: Verify EM_AARCH64, 16 KiB ELF alignment, and VULKAN_PTR hook
         run: |
