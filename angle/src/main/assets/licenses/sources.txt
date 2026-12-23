@@ -1,2 +1,3 @@
-ANGLE 2.1.1, revision 2f91cb5f753e. ARM64 libraries from ZalithLauncher2.
-https://github.com/ZalithLauncher/ZalithLauncher2/tree/8f9afd894c118376177bb262527a55a68c01a32a/ZalithLauncher/src/main/jniLibs/arm64-v8a
+ANGLE 2.1.1 (ARM64 Vulkan-only, LTO, 16 KiB aligned, VULKAN_PTR Turnip hook).
+Built via GitHub Actions from FireworkSky/angle (branch tml-android).
+https://github.com/FireworkSky/angle/tree/tml-android
