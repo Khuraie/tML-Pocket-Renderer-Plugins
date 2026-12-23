@@ -1,0 +1,189 @@
+name: Build vkd3d ARM64 (16 KiB)
+
+on:
+  workflow_dispatch:
+    inputs:
+      vkd3d_ref:
+        description: 'Wine vkd3d Git tag or commit'
+        required: false
+        default: 'vkd3d-1.18'
+      spirv_headers_ref:
+        description: 'Khronos SPIRV-Headers Git tag'
+        required: false
+        default: 'vulkan-sdk-1.4.309.0'
+      vulkan_headers_ref:
+        description: 'Khronos Vulkan-Headers Git tag'
+        required: false
+        default: 'v1.4.309'
+      android_api:
+        description: 'Android NDK API level'
+        required: false
+        default: '28'
+      ndk_version:
+        description: 'Android NDK r30 version'
+        required: false
+        default: '30.0.14904198'
+
+permissions:
+  contents: read
+
+jobs:
+  build-vkd3d-arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ANDROID_API: ${{ inputs.android_api }}
+      NDK_VERSION: ${{ inputs.ndk_version }}
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            autoconf automake libtool pkg-config bison flex perl libjson-perl \
+            mingw-w64-tools m4 python3 binutils git curl unzip ca-certificates
+
+      - name: Install Android NDK r30
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          if [ ! -d "$SDK_ROOT/ndk/$NDK_VERSION" ]; then
+            "$SDKMANAGER" --install "ndk;$NDK_VERSION"
+          fi
+          NDK_DIR="$SDK_ROOT/ndk/$NDK_VERSION"
+          if [ ! -d "$NDK_DIR" ]; then
+            NDK_DIR="$(ls -d "$SDK_ROOT"/ndk/30.* 2>/dev/null | sort -V | tail -n1 || true)"
+          fi
+          test -d "$NDK_DIR"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "Using NDK: $NDK_DIR"
+
+      - name: Stage Vulkan & SPIR-V headers
+        run: |
+          mkdir -p "$RUNNER_TEMP/deps/include"
+          git clone --depth 1 --branch "${{ inputs.spirv_headers_ref }}" \
+            https://github.com/KhronosGroup/SPIRV-Headers.git "$RUNNER_TEMP/SPIRV-Headers"
+          cp -r "$RUNNER_TEMP/SPIRV-Headers/include/spirv" "$RUNNER_TEMP/deps/include/"
+
+          git clone --depth 1 --branch "${{ inputs.vulkan_headers_ref }}" \
+            https://github.com/KhronosGroup/Vulkan-Headers.git "$RUNNER_TEMP/Vulkan-Headers"
+          cp -r "$RUNNER_TEMP/Vulkan-Headers/include/vulkan" "$RUNNER_TEMP/deps/include/"
+          cp -r "$RUNNER_TEMP/Vulkan-Headers/include/vk_video" "$RUNNER_TEMP/deps/include/"
+
+      - name: Checkout and configure Wine vkd3d
+        run: |
+          git clone --depth 1 --branch "${{ inputs.vkd3d_ref }}" \
+            https://gitlab.winehq.org/wine/vkd3d.git "$RUNNER_TEMP/vkd3d"
+          cd "$RUNNER_TEMP/vkd3d"
+
+          # Android's linker resolves exact SONAMEs without .so.<major> suffixes.
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          makefile = Path("Makefile.am")
+          text = makefile.read_text(encoding="utf-8")
+          updated = re.sub(r"-version-info\s+\S+", "-avoid-version", text)
+          assert updated != text, "Expected -version-info entries in Makefile.am"
+          makefile.write_text(updated, encoding="utf-8")
+          PY
+
+          autoreconf -fiv
+
+          WIDL_BIN="$(command -v widl || command -v x86_64-w64-mingw32-widl || true)"
+          test -n "$WIDL_BIN"
+          echo "Using WIDL: $WIDL_BIN"
+
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC="$TOOLCHAIN/aarch64-linux-android${ANDROID_API}-clang"
+          export CXX="$TOOLCHAIN/aarch64-linux-android${ANDROID_API}-clang++"
+          export AR="$TOOLCHAIN/llvm-ar"
+          export RANLIB="$TOOLCHAIN/llvm-ranlib"
+          export STRIP="$TOOLCHAIN/llvm-strip"
+          export NM="$TOOLCHAIN/llvm-nm"
+          export WIDL="$WIDL_BIN"
+          export SONAME_LIBVULKAN="libvulkan.so"
+          export CPPFLAGS="-I$RUNNER_TEMP/deps/include"
+          export CFLAGS="-O2 -fPIC"
+          export LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,--build-id=sha1"
+
+          mkdir -p build && cd build
+          ../configure \
+            --host=aarch64-linux-android \
+            --prefix="$RUNNER_TEMP/out" \
+            --enable-shared \
+            --disable-static \
+            --disable-doxygen-doc \
+            --disable-demos \
+            --disable-tests \
+            --without-xcb \
+            --without-ncurses \
+            --without-metal \
+            --without-spirv-tools
+
+      - name: Build and strip ARM64 libraries
+        run: |
+          cd "$RUNNER_TEMP/vkd3d/build"
+          make -j"$(nproc)" install
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mkdir -p "$RUNNER_TEMP/dist"
+          for lib in libvkd3d-shader.so libvkd3d.so libvkd3d-utils.so; do
+            cp -L "$RUNNER_TEMP/out/lib/$lib" "$RUNNER_TEMP/dist/$lib"
+            "$TOOLCHAIN/llvm-strip" --strip-unneeded "$RUNNER_TEMP/dist/$lib"
+          done
+
+      - name: Verify EM_AARCH64, SONAME, DT_NEEDED, and 16 KiB ELF alignment
+        run: |
+          python3 - <<'PY'
+          import os, re, struct, subprocess
+          from pathlib import Path
+
+          dist = Path(os.environ["RUNNER_TEMP"]) / "dist"
+          libs = ["libvkd3d-shader.so", "libvkd3d.so", "libvkd3d-utils.so"]
+          for name in libs:
+              path = dist / name
+              data = path.read_bytes()
+              assert data[:4] == b"\x7fELF", f"{name}: not ELF"
+              assert data[4] == 2 and data[5] == 1, f"{name}: expected ELF64 LE"
+              e_machine = struct.unpack_from("<H", data, 18)[0]
+              assert e_machine == 183, f"{name}: expected EM_AARCH64 (183), got {e_machine}"
+              e_phoff = struct.unpack_from("<Q", data, 32)[0]
+              e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+              load_count = 0
+              for i in range(e_phnum):
+                  off = e_phoff + i * e_phentsize
+                  p_type = struct.unpack_from("<I", data, off)[0]
+                  if p_type != 1:
+                      continue
+                  load_count += 1
+                  p_offset, p_vaddr = struct.unpack_from("<QQ", data, off + 8)
+                  p_align = struct.unpack_from("<Q", data, off + 48)[0]
+                  assert p_align >= 0x4000 and (p_align & (p_align - 1)) == 0, (
+                      f"{name}: PT_LOAD p_align=0x{p_align:x} invalid for 16 KiB"
+                  )
+                  assert (p_offset & 0x3FFF) == (p_vaddr & 0x3FFF), (
+                      f"{name}: p_offset=0x{p_offset:x} / p_vaddr=0x{p_vaddr:x} misaligned mod 16 KiB"
+                  )
+              assert load_count > 0, f"{name}: no PT_LOAD segments"
+              dyn = subprocess.check_output(["readelf", "-d", str(path)], text=True)
+              assert f"[{name}]" in dyn, f"{name}: unexpected SONAME:\n{dyn}"
+              needed = re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", dyn)
+              for dep in needed:
+                  assert not re.search(r"\.so\.\d+", dep), f"{name}: versioned DT_NEEDED {dep}"
+                  assert dep != "libpthread.so", f"{name}: unexpected Android DT_NEEDED {dep}"
+              print(f"OK {name}: EM_AARCH64, {load_count} PT_LOAD >= 0x4000, SONAME={name}, NEEDED={needed}")
+          PY
+          cd "$RUNNER_TEMP/dist"
+          sha256sum libvkd3d-shader.so libvkd3d.so libvkd3d-utils.so > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload 16 KiB vkd3d ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vkd3d-arm64-16k
+          path: |
+            ${{ runner.temp }}/dist/libvkd3d-shader.so
+            ${{ runner.temp }}/dist/libvkd3d.so
+            ${{ runner.temp }}/dist/libvkd3d-utils.so
+            ${{ runner.temp }}/dist/SHA256SUMS
+          retention-days: 30

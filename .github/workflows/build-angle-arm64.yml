@@ -1,0 +1,271 @@
+name: Build ANGLE ARM64 (Vulkan-only, 16 KiB)
+
+on:
+  workflow_dispatch:
+    inputs:
+      angle_repo:
+        description: 'ANGLE Git repository (must keep VULKAN_PTR Turnip hook)'
+        required: false
+        default: 'https://github.com/FireworkSky/angle.git'
+      angle_ref:
+        description: 'ANGLE branch, tag, or commit'
+        required: false
+        default: 'tml-android'
+      android_api:
+        description: 'Android NDK API level'
+        required: false
+        default: '28'
+      version_code:
+        description: 'Plugin APK versionCode'
+        required: false
+        default: '4'
+      version_name:
+        description: 'Plugin APK versionName'
+        required: false
+        default: '2.1.1-arm64'
+
+permissions:
+  contents: read
+
+jobs:
+  build-angle-libs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      ANDROID_API: ${{ inputs.android_api }}
+    steps:
+      - name: Free runner disk space and install depot_tools
+        run: |
+          sudo rm -rf /usr/local/lib/android/sdk
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git python3 python3-pip pkg-config binutils curl unzip ninja-build \
+            libglib2.0-dev libnss3-dev ca-certificates
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$RUNNER_TEMP/depot_tools"
+          echo "$RUNNER_TEMP/depot_tools" >> "$GITHUB_PATH"
+
+      - name: Checkout FireworkSky/angle and sync dependencies
+        run: |
+          mkdir -p "$RUNNER_TEMP/angle"
+          cd "$RUNNER_TEMP/angle"
+          git init
+          git remote add origin "${{ inputs.angle_repo }}"
+          git fetch --depth 1 origin "${{ inputs.angle_ref }}"
+          git checkout FETCH_HEAD
+
+          # Fail fast if the upstream fork lost the VULKAN_PTR custom-driver hook.
+          grep -rn "VULKAN_PTR" src/
+
+          python3 scripts/bootstrap.py
+          gclient sync --no-history --shallow --reset --force
+
+      - name: Configure GN (ARM64 Vulkan-only, LTO, 16 KiB aligned)
+        run: |
+          cd "$RUNNER_TEMP/angle"
+          if grep -q 'expand_directory_allowlist' .gn 2>/dev/null; then
+            sed -i 's|]|,\n  "//build/modules/BUILD.gn"\n]|' .gn
+          else
+            echo 'expand_directory_allowlist = [ "//build/modules/BUILD.gn" ]' >> .gn
+          fi
+
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          api = int(os.environ["ANDROID_API"])
+          args = [
+              'target_os = "android"',
+              'target_cpu = "arm64"',
+              f'android_ndk_api_level = {api}',
+              'is_debug = false',
+              'is_component_build = false',
+              'is_clang = true',
+              'angle_standalone = true',
+              'angle_build_all = false',
+              'angle_build_tests = false',
+              'build_angle_deqp_tests = false',
+              'symbol_level = 0',
+              'strip_debug_info = true',
+              'generate_debug_info = false',
+              'enable_stripping = true',
+              'exclude_unwind_tables = true',
+              'enable_iterator_debugging = false',
+              'dcheck_always_on = false',
+              'angle_assert_always_on = false',
+              'treat_warnings_as_errors = false',
+              'use_lto = true',
+              'use_lld = true',
+              'use_rtti = false',
+              'use_custom_libcxx = true',
+              'use_custom_libcxx_for_host = false',
+              'libcxx_abi_unstable = true',
+              'arm_use_neon = true',
+              'arm_version = 8',
+              'angle_enable_vulkan = true',
+              'angle_enable_vulkan_shared_ring_buffer_cmd_alloc = true',
+              'angle_enable_vulkan_validation_layers = false',
+              'angle_enable_gl = false',
+              'angle_enable_d3d9 = false',
+              'angle_enable_d3d11 = false',
+              'angle_enable_null = false',
+              'angle_enable_metal = false',
+              'angle_enable_wgpu = false',
+              'angle_enable_swiftshader = false',
+              'angle_enable_essl = true',
+              'angle_enable_glsl = true',
+              'angle_enable_cl = false',
+              'angle_enable_trace = false',
+              'angle_has_frame_capture = false',
+              'angle_enable_perf_counter_output = false',
+              'angle_force_context_check_every_call = false',
+              'angle_use_android_tls_slot = true',
+              'angle_expose_non_conformant_extensions_and_versions = true',
+              'ldflags = [',
+              '  "-fuse-ld=lld",',
+              '  "-Wl,--gc-sections",',
+              '  "-flto",',
+              '  "-Wl,--lto-O3",',
+              '  "-Wl,-O3",',
+              '  "-Wl,--as-needed",',
+              '  "-Wl,--exclude-libs,ALL",',
+              '  "-Wl,-z,max-page-size=16384",',
+              ']',
+          ]
+
+          out_dir = Path("out/arm64-release")
+          out_dir.mkdir(parents=True, exist_ok=True)
+          (out_dir / "args.gn").write_text("\n".join(args) + "\n", encoding="utf-8")
+          PY
+          gn gen out/arm64-release --threads="$(nproc)"
+
+      - name: Build libEGL_angle.so and libGLESv2_angle.so
+        run: |
+          cd "$RUNNER_TEMP/angle"
+          autoninja -C out/arm64-release -j "$(nproc)" libEGL_angle libGLESv2_angle
+
+      - name: Verify EM_AARCH64, 16 KiB ELF alignment, and VULKAN_PTR hook
+        run: |
+          python3 - <<'PY'
+          import os, struct, subprocess
+          from pathlib import Path
+
+          out_dir = Path(os.environ["RUNNER_TEMP"]) / "angle" / "out" / "arm64-release"
+          libs = ["libEGL_angle.so", "libGLESv2_angle.so"]
+          found_vulkan_ptr = False
+          for name in libs:
+              path = out_dir / name
+              assert path.is_file(), f"Missing built library: {path}"
+              data = path.read_bytes()
+              assert data[:4] == b"\x7fELF", f"{name}: not ELF"
+              assert data[4] == 2 and data[5] == 1, f"{name}: expected ELF64 LE"
+              e_machine = struct.unpack_from("<H", data, 18)[0]
+              assert e_machine == 183, f"{name}: expected EM_AARCH64 (183), got {e_machine}"
+              e_phoff = struct.unpack_from("<Q", data, 32)[0]
+              e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+              load_count = 0
+              for i in range(e_phnum):
+                  off = e_phoff + i * e_phentsize
+                  p_type = struct.unpack_from("<I", data, off)[0]
+                  if p_type != 1:
+                      continue
+                  load_count += 1
+                  p_offset, p_vaddr = struct.unpack_from("<QQ", data, off + 8)
+                  p_align = struct.unpack_from("<Q", data, off + 48)[0]
+                  assert p_align >= 0x4000 and (p_align & (p_align - 1)) == 0, (
+                      f"{name}: PT_LOAD p_align=0x{p_align:x} invalid for 16 KiB"
+                  )
+                  assert (p_offset & 0x3FFF) == (p_vaddr & 0x3FFF), (
+                      f"{name}: p_offset=0x{p_offset:x} / p_vaddr=0x{p_vaddr:x} misaligned mod 16 KiB"
+                  )
+              assert load_count > 0, f"{name}: no PT_LOAD segments"
+              if b"VULKAN_PTR" in data:
+                  found_vulkan_ptr = True
+              nm_out = subprocess.run(["nm", "-D", str(path)], capture_output=True, text=True).stdout
+              if "VULKAN_PTR" in nm_out:
+                  found_vulkan_ptr = True
+              print(f"OK {name}: EM_AARCH64, {load_count} PT_LOAD segments >= 0x4000")
+          assert found_vulkan_ptr, "VULKAN_PTR Turnip hook not found in built ANGLE binaries!"
+          print("OK: VULKAN_PTR hook verified in ANGLE binaries")
+          PY
+
+      - name: Upload built ANGLE ARM64 libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: angle-arm64-libs
+          path: |
+            ${{ runner.temp }}/angle/out/arm64-release/libEGL_angle.so
+            ${{ runner.temp }}/angle/out/arm64-release/libGLESv2_angle.so
+          retention-days: 14
+
+  package-angle-apk:
+    needs: build-angle-libs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout renderer plugins repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+
+      - name: Download built ANGLE ARM64 libraries
+        uses: actions/download-artifact@v4
+        with:
+          name: angle-arm64-libs
+          path: angle/src/main/assets/tml-renderer/arm64-v8a
+
+      - name: Update ANGLE manifest, version metadata, and build APK
+        env:
+          VERSION_CODE: ${{ inputs.version_code }}
+          VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, re
+          from pathlib import Path
+
+          manifest_path = Path("angle/src/main/assets/tml-renderer/manifest.json")
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          for renderer in manifest["renderers"]:
+              for lib in renderer["libraries"]:
+                  lib_path = Path("angle/src/main/assets") / lib["assetPath"]
+                  lib["sha256"] = hashlib.sha256(lib_path.read_bytes()).hexdigest()
+          manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+          gradle_path = Path("angle/build.gradle.kts")
+          gradle = gradle_path.read_text(encoding="utf-8")
+          code = int(os.environ["VERSION_CODE"])
+          name = os.environ["VERSION_NAME"].strip()
+          gradle = re.sub(r"versionCode\s*=\s*\d+", f"versionCode = {code}", gradle, count=1)
+          gradle = re.sub(r'versionName\s*=\s*"[^"]*"', f'versionName = "{name}"', gradle, count=1)
+          gradle_path.write_text(gradle, encoding="utf-8")
+          PY
+
+          ./gradlew :angle:assembleRelease --no-daemon
+
+          mkdir -p "$RUNNER_TEMP/dist"
+          APK="$(find angle/build/outputs/apk/release -name '*.apk' | head -n1)"
+          test -f "$APK"
+          cp "$APK" "$RUNNER_TEMP/dist/tml-angle-arm64.apk"
+          cp angle/src/main/assets/tml-renderer/manifest.json "$RUNNER_TEMP/dist/angle.json"
+          cd "$RUNNER_TEMP/dist"
+          sha256sum tml-angle-arm64.apk > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload tml-angle-arm64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tml-angle-arm64
+          path: |
+            ${{ runner.temp }}/dist/tml-angle-arm64.apk
+            ${{ runner.temp }}/dist/angle.json
+            ${{ runner.temp }}/dist/SHA256SUMS
+          retention-days: 30
