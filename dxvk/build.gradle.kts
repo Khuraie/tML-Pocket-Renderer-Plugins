@@ -9,8 +9,8 @@ android {
         applicationId = "dev.tml.renderer.dxvk"
         minSdk = 28
         targetSdk = 37
-        versionCode = 3
-        versionName = "3.2-2"
+        versionCode = 5
+        versionName = "3.2.1-16k"
     }
     val keyDir = File(System.getProperty("user.home"), ".android/tml-pocket-release")
     val credentials = keyDir.resolve("signing.properties")

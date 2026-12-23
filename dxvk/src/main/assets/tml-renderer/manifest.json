@@ -14,27 +14,27 @@
         {
           "fileName": "libvkd3d-shader.so",
           "assetPath": "tml-renderer/arm64-v8a/libvkd3d-shader.so",
-          "sha256": "5e39dee0d933319f737de0cfef23bb288d6d601cb80b28039578eacc4839da2f"
+          "sha256": "e2a58e8585dbcd03d5d436816bf2d591cd054fadc10debe132e6e5bf3d38e3b6"
         },
         {
           "fileName": "libvkd3d.so",
           "assetPath": "tml-renderer/arm64-v8a/libvkd3d.so",
-          "sha256": "1c1fc086c3521ba18ae1a58101d3cb00e833b9a96f0c93dd5d8becf5c71a6451"
+          "sha256": "32c3e615bf984b62b18e5b6407bdb01356f9c8362edeb6b1223bfd8dce1364b2"
         },
         {
           "fileName": "libvkd3d-utils.so",
           "assetPath": "tml-renderer/arm64-v8a/libvkd3d-utils.so",
-          "sha256": "e161ce1017ed03efca45fa286cbf6e9c66825b19cb13e8a63885e52b1ca22f5e"
+          "sha256": "89d8cd435c34d78931f8090351cbd781c76695f61fbb43861b46fabcd5822e84"
         },
         {
           "fileName": "libdxvk_dxgi.so",
           "assetPath": "tml-renderer/arm64-v8a/libdxvk_dxgi.so",
-          "sha256": "00d2589454411cb63e7aa28cb0153d627f402904c30bfb90d9894e37da479b0f"
+          "sha256": "fe3048c02954ca8b8a6051c639893ccf3b1e185f1ada02b0a3ae49ff7077e9a8"
         },
         {
           "fileName": "libdxvk_d3d11.so",
           "assetPath": "tml-renderer/arm64-v8a/libdxvk_d3d11.so",
-          "sha256": "e0206ff135170a5d860b9dfc76a8fc171536d504e418e41cbc4d190f51992d76"
+          "sha256": "a520545582500fcc76aa177022f174551094dddb69b1124d192b98ff7ed481fa"
         }
       ]
     }

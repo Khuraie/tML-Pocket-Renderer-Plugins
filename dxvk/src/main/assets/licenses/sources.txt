@@ -1,6 +1,5 @@
-DXVK Native 3.2 for Android ARM64 (NDK r28), SDL2 window-system integration.
-https://github.com/doitsujin/dxvk/tree/v3.2
+DXVK Native 3.2.1 for Android ARM64 (NDK API 28, 16 KiB aligned), SDL2 window-system integration.
+https://github.com/doitsujin/dxvk/tree/v3.2.1
 Launcher adaptations use libSDL2.so and the Vulkan entry point selected by SDL.
-The vkd3d 1.18 support libraries are from RotatingArtLauncher (revision 47a1d15 of Wine vkd3d).
-https://github.com/RotatingArtDev/RotatingartLauncher/tree/20c467f67b6119130c42d8de7fa46d1c978484ae/app/src/main
-https://gitlab.winehq.org/wine/vkd3d
+The vkd3d 1.18 support libraries were built from Wine vkd3d (tag vkd3d-1.18) with Android NDK r30 and 16 KiB page alignment.
+https://gitlab.winehq.org/wine/vkd3d/-/tree/vkd3d-1.18
