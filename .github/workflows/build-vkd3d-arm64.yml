@@ -118,7 +118,6 @@ jobs:
             --disable-tests \
             --without-xcb \
             --without-ncurses \
-            --without-metal \
             --without-spirv-tools
 
       - name: Build and strip ARM64 libraries
